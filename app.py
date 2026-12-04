@@ -84,35 +84,37 @@ def parse_givaudan(t):
     return items
 
 
+_CORTE_APOPKA = ("These commodities", "SUBJECT TO", "Confidential", "The Title", "Subtotal", "Grand Total",
+                 "*****", "PRICES SUBJECT", "Commercial Invoice", "Material", "Number")
+
+
 def parse_apopka(t):
     n = _buscar(r"Invoice Number\s+(\d+)", t)
     nro = n.group(1) if n else None
     fecha = _fecha(_buscar(r"Invoice Date\s+(\d{2})\.(\d{2})\.(\d{4})", t))
     lineas = t.split("\n")
-    items, vistos = [], set()
     pat = re.compile(r"^\s*(\d{7})\s+(\d{7})\s+(.+?)\s+(\d+)\s+([\d,.]+)\s+([\d,.]+)\s+KG\s+([\d,.]+)\s+([\d,.]+)\s+([\d,.]+)\s*$")
-    for i, ln in enumerate(lineas):
-        m = pat.match(ln)
-        if not m:
-            continue
-        desc, po = [m.group(3)], None
-        cortar = False
-        for nx in lineas[i + 1:i + 7]:
+    idx = [i for i, ln in enumerate(lineas) if pat.match(ln)]
+    items = []
+    for k, i in enumerate(idx):
+        m = pat.match(lineas[i])
+        fin = idx[k + 1] if k + 1 < len(idx) else len(lineas)
+        bloque = lineas[i + 1:fin]
+        # descripción: líneas siguientes hasta el primer renglón numérico / PO / pie de página
+        desc = [m.group(3)]
+        for nx in bloque[:3]:
             s_ = nx.strip()
-            pm = re.search(r"PO#\s*(\d{10})", s_)
+            if not s_ or re.fullmatch(r"[\d\s]+", s_) or s_.startswith("PO#") or s_.startswith(_CORTE_APOPKA):
+                break
+            desc.append(s_)
+        # el PO puede quedar en la página siguiente (el renglón se corta al cambiar de hoja)
+        po = None
+        for nx in bloque:
+            pm = re.search(r"PO#\s*(\d{10})", nx)
             if pm:
                 po = pm.group(1)
-                cortar = True
-            if not cortar and s_ and not re.fullmatch(r"[\d\s]+", s_):
-                desc.append(s_)
-            elif s_ and re.fullmatch(r"[\d\s]+", s_) and not po:
-                cortar = True
-            if pat.match(nx):
                 break
-        clave = (m.group(2), nro)
-        if clave in vistos:
-            continue
-        vistos.add(clave)
+        # mismo material con distintos PO en una factura: son renglones distintos, no se descartan
         items.append(_item(m.group(2), " ".join(desc), num_us(m.group(5)), num_us(m.group(8)),
                            num_us(m.group(9)), nro, fecha, po))
     return items
