@@ -261,33 +261,68 @@ def armar_lote(plantilla, pre, ncm, facturas):
 # ═══════════════════════════════════════════════════════════════
 # INTERFAZ
 # ═══════════════════════════════════════════════════════════════
+if "k" not in st.session_state:
+    st.session_state["k"] = 0
+k = st.session_state["k"]  # al cambiar k se vacían todos los campos y archivos
+
+
+def nuevo_analisis():
+    st.session_state["lc"] = None
+    st.session_state["k"] += 1
+
+
 st.title("📦 Lote Consolidado")
 st.caption("Completa el LOTE BC US (importación Coca-Cola) desde las facturas, el pre armado y el listado de importación.")
 
+referencia = st.text_input("Referencia (nombre del archivo de salida)", key=f"ref_{k}",
+                           placeholder="Ej: W41 BC US").strip()
+ref_archivo = re.sub(r'[\\/:*?"<>|]+', "-", referencia)
+
 c1, c2 = st.columns(2)
 with c1:
-    f_lote = st.file_uploader("LOTE BC US (plantilla vacía, Excel)", type=["xlsx"])
-    f_pre = st.file_uploader("Pre armado (Excel)", type=["xlsx"])
-    f_list = st.file_uploader("Listado de importación (Excel)", type=["xlsx", "xlsm"])
+    f_lote = st.file_uploader("LOTE BC US (plantilla vacía, Excel)", type=["xlsx"], key=f"lote_{k}")
+    f_pre = st.file_uploader("Pre armado (Excel)", type=["xlsx"], key=f"pre_{k}")
+    f_list = st.file_uploader("Listado de importación (Excel)", type=["xlsx", "xlsm"], key=f"list_{k}")
 with c2:
-    f_pdfs = st.file_uploader("Facturas / Invoices (PDF, varios)", type=["pdf", "PDF"], accept_multiple_files=True)
+    f_pdfs = st.file_uploader("Facturas / Invoices (PDF, varios)", type=["pdf", "PDF"],
+                              accept_multiple_files=True, key=f"pdfs_{k}")
 
 faltan = [n for n, f in [("LOTE BC US", f_lote), ("Pre armado", f_pre), ("Listado de importación", f_list)] if not f]
 if not f_pdfs:
     faltan.append("Facturas PDF")
+if not referencia:
+    faltan.append("Referencia")
 if faltan:
-    st.info("Falta subir: " + ", ".join(faltan))
+    st.info("Falta completar: " + ", ".join(faltan))
 
-if st.button("Generar LOTE", type="primary", use_container_width=True, disabled=bool(faltan)):
+b1, b2, b3 = st.columns([2, 1, 1])
+generar = b1.button("Generar LOTE", type="primary", use_container_width=True, disabled=bool(faltan))
+detener = b2.button("⏹ Detener", use_container_width=True,
+                    help="Corta el proceso en curso. Los archivos cargados se mantienen.")
+b3.button("🔄 Nuevo análisis", use_container_width=True, on_click=nuevo_analisis,
+          help="Borra todo (referencia, archivos y resultado) para empezar de cero.")
+
+if detener:
+    # tocar cualquier botón durante el proceso interrumpe la ejecución; acá se limpia el resultado
+    st.session_state["lc"] = None
+    st.warning("Proceso detenido. No se generó ningún archivo.")
+    st.stop()
+
+if generar:
     with st.spinner("Procesando..."):
         try:
             items, av1 = leer_facturas([(f.name, f.getvalue()) for f in f_pdfs])
             pre = leer_prearmado(f_pre.getvalue())
             ncm = leer_listado(f_list.getvalue())
             data, df, av2 = armar_lote(f_lote.getvalue(), pre, ncm, items)
-            st.session_state["lc"] = dict(data=data, df=df, avisos=av1 + av2, n_items=len(items), n_pre=len(pre))
+            resumen = (pd.DataFrame(items)
+                       .groupby(["archivo", "proveedor", "factura", "fecha"], as_index=False)
+                       .agg(articulos=("material", "count"), total=("total", "sum"))
+                       if items else pd.DataFrame())
+            st.session_state["lc"] = dict(data=data, df=df, avisos=av1 + av2, n_items=len(items),
+                                          n_pre=len(pre), resumen=resumen, nombre=f"LOTE_{ref_archivo}.xlsx")
         except Exception as e:
-            st.session_state.pop("lc", None)
+            st.session_state["lc"] = None
             st.error(f"Error al procesar: {e}")
 
 r = st.session_state.get("lc")
@@ -302,6 +337,8 @@ if r:
     else:
         st.success("Todo cruzó sin avisos.")
     st.dataframe(df, use_container_width=True, hide_index=True)
-    st.download_button("⬇️ Descargar LOTE completo", r["data"], file_name="LOTE_BC_US_completo.xlsx",
+    with st.expander("Facturas leídas (control de totales contra cada PDF)"):
+        st.dataframe(r["resumen"], use_container_width=True, hide_index=True)
+    st.download_button(f"⬇️ Descargar {r['nombre']}", r["data"], file_name=r["nombre"],
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        type="primary", use_container_width=True)
